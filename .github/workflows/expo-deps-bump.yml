@@ -1,0 +1,79 @@
+name: Expo dependency bump
+
+# The CI check `expo install --check` compares against Expo's latest SDK patch releases, which move
+# without any change in this repo. Rather than failing the build, this job runs
+# `npx expo install --fix` weekly and opens (or updates) a PR with the bumps. CI then runs on that
+# PR, and it is merged only once green.
+#
+# Needs: Settings > Actions > General > Workflow permissions > "Allow GitHub Actions to create and
+# approve pull requests".
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Monday 06:00 UTC, an hour before the weekly CI run on main.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: expo-deps-bump
+  cancel-in-progress: false
+
+env:
+  BRANCH: chore/expo-deps-bump
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Apply Expo's expected versions
+        working-directory: apps/mobile
+        run: npx expo install --fix
+
+      - name: Open or update the bump PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet; then
+            echo "Expo dependencies are up to date; nothing to do."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git commit -am "mobile: bump Expo SDK packages to expected versions"
+          git push --force origin "$BRANCH"
+
+          changes=$(git diff HEAD~1 -- apps/mobile/package.json | grep -E '^[-+] ' || true)
+          body=$(printf '%s\n\n```diff\n%s\n```\n\n%s' \
+            'Automated weekly `npx expo install --fix` in `apps/mobile`. Merge once CI is green.' \
+            "$changes" \
+            'CI is started on this branch by the bump workflow, since a PR opened by GITHUB_TOKEN does not trigger it.')
+
+          pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
+          if [ -n "$pr" ]; then
+            gh pr edit "$pr" --body "$body"
+          else
+            gh pr create --head "$BRANCH" --base "${{ github.event.repository.default_branch }}" \
+              --title "Bump Expo SDK packages to expected versions" --body "$body"
+          fi
+
+          # A push or PR made with GITHUB_TOKEN does not trigger other workflows, but
+          # workflow_dispatch is the exception. The run reports on the branch's head commit, so it
+          # shows as the PR's check.
+          gh workflow run ci.yml --ref "$BRANCH"

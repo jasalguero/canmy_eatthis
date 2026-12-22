@@ -4,10 +4,11 @@ on:
   push:
     branches: [master, main]
   pull_request:
-  # Weekly, so a new Expo patch release fails a run on its own schedule rather than whichever push
-  # happens to come next (see the Expo dependency check below). Monday 07:00 UTC.
+  # Weekly, so main is re-checked even without a push. Monday 07:00 UTC.
   schedule:
     - cron: '0 7 * * 1'
+  # Also dispatched by expo-deps-bump.yml on its PR branch, because a PR opened with the default
+  # GITHUB_TOKEN does not trigger the pull_request event.
   workflow_dispatch:
 
 jobs:
@@ -62,17 +63,13 @@ jobs:
       # "undefined is not a function" at import on iOS while web ran perfectly.
       #
       # The check compares against Expo's *latest* SDK patch releases, so it also fails whenever
-      # Expo publishes one, with no change in this repo. On pushes and pull requests a failure is
-      # therefore a warning annotation, not a red build; the weekly scheduled run (and a manual
-      # run) fails outright. The fix is always the same: `npx expo install --fix` in apps/mobile.
-      # The output cannot tell a new patch from a real mismatch, so treat the warning as a to-do.
+      # Expo publishes one, with no change in this repo. A failure is therefore only a warning
+      # annotation, never a red build. Keeping up is the job of expo-deps-bump.yml, which runs
+      # `npx expo install --fix` weekly and opens a PR with the bumps for CI to vet.
       - name: Check Expo SDK dependency versions
-        env:
-          BLOCKING: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         run: |
           if pnpm --filter @canmyeatthis/mobile run check:deps; then exit 0; fi
-          if [ "$BLOCKING" = "true" ]; then exit 1; fi
-          echo "::warning title=Expo dependencies out of date::Run 'npx expo install --fix' in apps/mobile and commit. This fails the weekly scheduled CI run until fixed."
+          echo "::warning title=Expo dependencies out of date::Run 'npx expo install --fix' in apps/mobile and commit, or merge the weekly expo-deps-bump PR."
 
       - name: Test
         run: pnpm -r test
